@@ -14,6 +14,7 @@
 #include <stddef.h> // size_t
 #include <stdint.h> // uintx_t
 #include <stdbool.h>
+#include <stdlib.h>
 #endif
 
 #define AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED 30
@@ -28,7 +29,7 @@ struct aesd_buffer_entry
     //  * Number of bytes stored in buffptr
     //  */
     // size_t size;
-    uint32_t dBmVal;
+    int8_t* dBmValPtr;
 
 };
 
@@ -51,6 +52,10 @@ struct aesd_circular_buffer
      * set to true when the buffer entry structure is full
      */
     bool full;
+    /**
+     * set to true a new entry has been added
+     */
+    bool newData;
 };
 
 extern struct aesd_buffer_entry *aesd_circular_buffer_find_entry_offset_for_fpos(struct aesd_circular_buffer *buffer,
@@ -79,7 +84,7 @@ extern void aesd_circular_buffer_init(struct aesd_circular_buffer *buffer);
 #define AESD_CIRCULAR_BUFFER_FOREACH(entryOffset,buffer, index, callerArray) \
     for(index = 0; index < AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED; index++) \
     { \
-        *callerArray[index] = buffer->entry[(index + entryOffset) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED].dBmVal; \
+        *callerArray[index] = *buffer->entry[(index + entryOffset) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED].dBmValPtr; \
     }    
 
 

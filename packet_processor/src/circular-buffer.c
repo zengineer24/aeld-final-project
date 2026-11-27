@@ -103,18 +103,18 @@
 // }
 void add_entry(struct aesd_circular_buffer *buffer, const struct aesd_buffer_entry *add_entry)
 {
-    // if(add_entry->dBmValPtr == NULL)
-    // {
-    //     return;
-    // }
+    if(add_entry->dBmValPtr == NULL)
+    {
+        return;
+    }
 
     if(buffer->full)
     {
-        //free(buffer->entry[(buffer->out_offs)].dBmVal);
+        free(buffer->entry[(buffer->out_offs)].dBmValPtr);
         buffer->out_offs = (buffer->out_offs + 1) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
     }
 
-    buffer->entry[buffer->in_offs].dBmVal = add_entry->dBmVal;
+    buffer->entry[buffer->in_offs].dBmValPtr = add_entry->dBmValPtr;
     //buffer->entry[buffer->in_offs].size = add_entry->sentryize;
     
     buffer->in_offs = (buffer->in_offs + 1) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
@@ -123,6 +123,7 @@ void add_entry(struct aesd_circular_buffer *buffer, const struct aesd_buffer_ent
     {
         buffer->full = true;
     }
+    buffer->newData = true;
 }
 
 // aesd_buffer_entry* return_next_entry(struct aesd_circular_buffer *buffer)

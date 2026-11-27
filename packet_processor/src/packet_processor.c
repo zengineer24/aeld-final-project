@@ -10,6 +10,7 @@
 #include <netlink/genl/ctrl.h>
 #include <netlink/msg.h>
 #include <netlink/attr.h>
+#include <netlink/route/link.h>
 #include <net/if.h>
 #include <math.h>
 #include <unistd.h>
@@ -17,6 +18,7 @@
 #include "circular-buffer.h"
 
 #define PCAP_ERRBUF_SIZE 1024
+#define MAC_STRING_LENGTH_BYTES 18
 
 int keepRunning = 1;
 
@@ -157,14 +159,6 @@ void* packetReceiverThread(void* arg)
         nl_socket_free(packetSock);
         return NULL;
     }
-    
-    struct nl_msg* msg = nlmsg_alloc();
-    if(msg == NULL)
-    {
-        syslog(LOG_ERR, "Failed to allocate msg");
-        nl_socket_free(packetSock);
-        return NULL;
-    }
 
     struct nl_cb* cb = nl_cb_alloc(NL_CB_CUSTOM);
     if(cb == NULL)
@@ -174,17 +168,25 @@ void* packetReceiverThread(void* arg)
         return NULL;
     }
 
-    if(nl_cb_set(cb, NL_CB_MSG_IN, NL_CB_CUSTOM, packetCallback, arg) != 0)
+    if(nl_cb_set(cb, NL_CB_VALID, NL_CB_CUSTOM, packetCallback, arg) != 0)
     {
         syslog(LOG_ERR, "Unable to set callback function");
         nl_socket_free(packetSock);
         return NULL;
     }
+
     printf("Made it to loop\n");
     while(keepRunning)
     {
+        struct nl_msg* msg = nlmsg_alloc();
+        if(msg == NULL)
+        {
+            syslog(LOG_ERR, "Failed to allocate msg");
+            nl_socket_free(packetSock);
+            return NULL;
+        }
         //Keep creating new messages (in same alloc'd message) and send; wait for response
-        void* usrHdr = genlmsg_put(msg, NL_AUTO_PORT, NL_AUTO_SEQ, sockId, 0, 0, NL80211_CMD_GET_STATION, 0);
+        void* usrHdr = genlmsg_put(msg, NL_AUTO_PORT, NL_AUTO_SEQ, sockId, 0, NLM_F_DUMP, NL80211_CMD_GET_STATION, 0);
         if(usrHdr == NULL)
         {
             syslog(LOG_ERR, "Unable to populate message");
@@ -193,6 +195,7 @@ void* packetReceiverThread(void* arg)
             return NULL;
         }
 
+        //NLA_PUT(msg, NL80211_ATTR_MAC, 6, nl_addr_get_binary_addr(macAddr));
         int index = if_nametoindex("wlan0");
         NLA_PUT_U32(msg, NL80211_ATTR_IFINDEX, index);
 
@@ -204,7 +207,7 @@ void* packetReceiverThread(void* arg)
             return NULL;
         }
 
-        if(nl_recvmsgs_default(packetSock) != 0)
+        if(nl_recvmsgs(packetSock, cb) != 0)
         {
             syslog(LOG_ERR, "Message receive failed");
             nlmsg_free(msg);
@@ -212,12 +215,12 @@ void* packetReceiverThread(void* arg)
             return NULL;
         }
 
+        nlmsg_free(msg);
         //sleep 150 ms between reads
         usleep(150000);
     }
 
     //If we get terminate signal and exit loop
-    nlmsg_free(msg);
     nl_socket_free(packetSock);
     //Good return
     return NULL;
@@ -235,11 +238,12 @@ void* packetProcessorThread(void* arg)
 
     while(keepRunning)
     {
+        syslog(LOG_DEBUG, "Full: %d, New Data: %d\n", params->dataBufPtr->full, params->dataBufPtr->newData);
         //Wait for full buffer so sample size is sufficient
-        if(params->dataBufPtr->full)
+        if(params->dataBufPtr->full && params->dataBufPtr->newData)
         {
             uint8_t index;
-            uint32_t localBuffer[AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED];
+            int8_t localBuffer[AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED];
             AESD_CIRCULAR_BUFFER_FOREACH(params->dataBufPtr->out_offs, params->dataBufPtr, index, &localBuffer);
 
             for(int i = 0; i < AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED; i++)
@@ -261,7 +265,13 @@ void* packetProcessorThread(void* arg)
             }
             variance = variance / (AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED - 1);
             variance = sqrt(variance);
+            printf("Variance: %f\n", variance);
         }
+        if(params->dataBufPtr->newData)
+        {
+            params->dataBufPtr->newData = false;
+        }
+        usleep(50000);
     }
 }
 
@@ -271,9 +281,31 @@ static int packetCallback(struct nl_msg *msg, void *arg)
     threadParams* params = ((threadParams*)arg);
     
     struct nlmsghdr* msgHdr = nlmsg_hdr(msg);
+    if(msgHdr == NULL)
+    {
+        syslog(LOG_ERR, "Failed to parse msg header");
+    }
     struct nlattr* msgAttr = nlmsg_find_attr(msgHdr, GENL_HDRLEN, NL80211_ATTR_STA_INFO);
-    struct nlattr* dataAttr = nla_find(msgAttr, nla_len(msgAttr), NL80211_STA_INFO_BEACON_SIGNAL_AVG);
-    int dataVal = nla_get_u32(dataAttr);
-    params->newEntry->dBmVal = dataVal;
-    add_entry(params->dataBufPtr, params->newEntry);
+    if(msgAttr == NULL)
+    {
+        syslog(LOG_ERR, "Failed to parse msg attr");
+    }
+    struct nlattr* dataAttr = nla_find(nla_data(msgAttr), nla_len(msgAttr), NL80211_STA_INFO_SIGNAL);
+    if(dataAttr == NULL)
+    {
+        syslog(LOG_ERR, "Failed to parse data attr");
+    }
+    else
+    {
+        int dataVal = nla_get_s8(dataAttr);
+        int8_t* dataValPtr = malloc(sizeof(int8_t));
+        *dataValPtr = dataVal;
+        printf("Data value: %d\n", dataVal);
+        params->newEntry->dBmValPtr = dataValPtr;
+        printf("Value: %d\nAdding entry.\n", *params->newEntry->dBmValPtr);
+        add_entry(params->dataBufPtr, params->newEntry);
+        syslog(LOG_DEBUG, "Added entry at in offset: %d successfully", (params->dataBufPtr->in_offs));
+        params->newEntry->dBmValPtr = NULL;
+    }
+    return NL_OK;
 }
