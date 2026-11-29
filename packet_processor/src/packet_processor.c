@@ -16,9 +16,19 @@
 #include <unistd.h>
 #include "signal.h"
 #include "circular-buffer.h"
+#include "MQTTClient.h"
 
+//General app defines
 #define PCAP_ERRBUF_SIZE 1024
 #define MAC_STRING_LENGTH_BYTES 18
+
+//Define MQTT params
+#define ADDRESS     "tcp://homeassistant.local:1883"
+#define CLIENTID    "HAClient"
+#define TOPIC       "RoomOccupied"
+#define PAYLOAD     "Hello World!"
+#define QOS         1
+#define TIMEOUT     10000L
 
 int keepRunning = 1;
 
@@ -27,12 +37,15 @@ typedef struct params
     //const char* source;
     struct aesd_circular_buffer* dataBufPtr;
     struct aesd_buffer_entry* newEntry;
+    int haMQTT;
 
 }threadParams;
 
 //forward declaration of threads for use in main
 void* packetReceiverThread(void* arg);
 void* packetProcessorThread(void* arg);
+int publishMQTT(int haConnect, char* msg, int msgSize);
+
 static int packetCallback(struct nl_msg *msg, void *arg);
 
 void terminateHandler(int signum)
@@ -95,6 +108,26 @@ int main(int argc, char const *argv[])
     //open user log to use with syslog for error reporting
     openlog(NULL, 0, LOG_USER);
 
+    //Setup MQTT publisher
+    MQTTClient client;
+    MQTTClient_connectOptions conn_opts = MQTTClient_connectOptions_initializer;
+    int rc;
+ 
+    if ((rc = MQTTClient_create(&client, ADDRESS, CLIENTID,
+        MQTTCLIENT_PERSISTENCE_NONE, NULL)) != MQTTCLIENT_SUCCESS)
+    {
+         printf("Failed to create client, return code %d\n", rc);
+         exit(EXIT_FAILURE);
+    }
+ 
+    conn_opts.keepAliveInterval = 20;
+    conn_opts.cleansession = 1;
+    if ((rc = MQTTClient_connect(client, &conn_opts)) != MQTTCLIENT_SUCCESS)
+    {
+        printf("Failed to connect, return code %d\n", rc);
+        exit(EXIT_FAILURE);
+    }
+
     //Setup buffer, since this should be shared among threads
     struct aesd_circular_buffer* packetBuffer = malloc(sizeof(struct aesd_circular_buffer));
     if(packetBuffer == NULL)
@@ -114,6 +147,7 @@ int main(int argc, char const *argv[])
     //init threadParams
     td->dataBufPtr = packetBuffer;
     td->newEntry = newEntry;
+    td->haMQTT = rc;
     //td->source = NULL;
 
     //Setup threads
@@ -266,6 +300,10 @@ void* packetProcessorThread(void* arg)
             variance = variance / (AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED - 1);
             variance = sqrt(variance);
             printf("Variance: %f\n", variance);
+
+            char payload[20];
+            sprintf(payload, "%d", variance);
+            publishMQTT(params->haMQTT, &payload, strlen(payload));
         }
         if(params->dataBufPtr->newData)
         {
@@ -308,4 +346,31 @@ static int packetCallback(struct nl_msg *msg, void *arg)
         params->newEntry->dBmValPtr = NULL;
     }
     return NL_OK;
+}
+
+int publishMQTT(int haConnect, char* msg, int msgSize)
+{
+    MQTTClient_message pubmsg = MQTTClient_message_initializer;
+    MQTTClient_deliveryToken token;
+ 
+    pubmsg.payload = msg;
+    pubmsg.payloadlen = (int)strlen(msg);
+    pubmsg.qos = QOS;
+    pubmsg.retained = 0;
+    if ((haConnect = MQTTClient_publishMessage(client, TOPIC, &pubmsg, &token)) != MQTTCLIENT_SUCCESS)
+    {
+         printf("Failed to publish message, return code %d\n", rc);
+         exit(EXIT_FAILURE);
+    }
+ 
+    printf("Waiting for up to %d seconds for publication of %s\n"
+            "on topic %s for client with ClientID: %s\n",
+            (int)(TIMEOUT/1000), pubmsg.payload, TOPIC, CLIENTID);
+    haConnect = MQTTClient_waitForCompletion(client, token, TIMEOUT);
+    printf("Message with delivery token %d delivered\n", token);
+ 
+    if ((haConnect = MQTTClient_disconnect(client, 10000)) != MQTTCLIENT_SUCCESS)
+        printf("Failed to disconnect, return code %d\n", haConnect);
+    MQTTClient_destroy(&client);
+    return haConnect;
 }
