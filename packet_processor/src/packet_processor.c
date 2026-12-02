@@ -2,6 +2,9 @@
 #include <stdint.h>
 #include <pthread.h>
 #include <syslog.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <linux/nl80211.h>
 #include <netlink/netlink.h>
 #include <netlink/socket.h>
@@ -23,13 +26,14 @@
 #define MAC_STRING_LENGTH_BYTES 18
 
 //Define MQTT params
-#define ADDRESS     "tcp://homeassistant.local:1883"
+#define ADDRESS     "tcp://192.168.1.212:1883"
 #define CLIENTID    "HAClient"
 #define TOPIC       "RoomOccupied"
-#define PAYLOAD     "Hello World!"
+//#define PAYLOAD     "Hello World!"
 #define QOS         1
 #define TIMEOUT     10000L
 
+#define MQTTPARAMS  "/etc/mqtt.conf"
 int keepRunning = 1;
 
 typedef struct params
@@ -37,14 +41,14 @@ typedef struct params
     //const char* source;
     struct aesd_circular_buffer* dataBufPtr;
     struct aesd_buffer_entry* newEntry;
-    int haMQTT;
+    MQTTClient* haMQTT;
 
 }threadParams;
 
 //forward declaration of threads for use in main
 void* packetReceiverThread(void* arg);
 void* packetProcessorThread(void* arg);
-int publishMQTT(int haConnect, char* msg, int msgSize);
+int publishMQTT(MQTTClient* haClient, char* msg, int msgSize);
 
 static int packetCallback(struct nl_msg *msg, void *arg);
 
@@ -108,6 +112,44 @@ int main(int argc, char const *argv[])
     //open user log to use with syslog for error reporting
     openlog(NULL, 0, LOG_USER);
 
+    FILE* file = fopen(MQTTPARAMS, "r");
+    if(file == NULL)
+    {
+        syslog(LOG_ERR, "Failed to open mqtt file");
+        return 1;
+    }
+
+    //Read MQTT config data
+    char line[50];
+    char user[50];
+    char pass[50];
+
+    fgets(line, sizeof(line), file);
+    for(int i = 0; i < sizeof(line); i++)
+    {
+        if(line[i] == '\n'){
+            line[i] = '\0';
+        }
+    }
+    memcpy(user, line, sizeof(user));
+    fgets(line, sizeof(line), file);
+    for(int i = 0; i < sizeof(line); i++)
+    {
+        if((line[i] == '\n') || (line[i] == '\r')){
+            line[i] = '\0';
+            break;
+        }
+        if(line[i] == '\0')
+        {
+            break;
+        }
+    }
+    memcpy(pass, line, sizeof(pass));
+
+    fclose(file);
+
+    printf("%s\n", user);
+    printf("%s\n", pass);
     //Setup MQTT publisher
     MQTTClient client;
     MQTTClient_connectOptions conn_opts = MQTTClient_connectOptions_initializer;
@@ -122,6 +164,8 @@ int main(int argc, char const *argv[])
  
     conn_opts.keepAliveInterval = 20;
     conn_opts.cleansession = 1;
+    conn_opts.username = (const char*)&user;
+    conn_opts.password = (const char*)&pass;
     if ((rc = MQTTClient_connect(client, &conn_opts)) != MQTTCLIENT_SUCCESS)
     {
         printf("Failed to connect, return code %d\n", rc);
@@ -147,7 +191,7 @@ int main(int argc, char const *argv[])
     //init threadParams
     td->dataBufPtr = packetBuffer;
     td->newEntry = newEntry;
-    td->haMQTT = rc;
+    td->haMQTT = &client;
     //td->source = NULL;
 
     //Setup threads
@@ -302,8 +346,8 @@ void* packetProcessorThread(void* arg)
             printf("Variance: %f\n", variance);
 
             char payload[20];
-            sprintf(payload, "%d", variance);
-            publishMQTT(params->haMQTT, &payload, strlen(payload));
+            int len = sprintf(payload, "%.3f", variance);
+            publishMQTT(params->haMQTT, payload, (len + 1));
         }
         if(params->dataBufPtr->newData)
         {
@@ -348,29 +392,33 @@ static int packetCallback(struct nl_msg *msg, void *arg)
     return NL_OK;
 }
 
-int publishMQTT(int haConnect, char* msg, int msgSize)
+int publishMQTT(MQTTClient* haClient, char* msg, int msgSize)
 {
     MQTTClient_message pubmsg = MQTTClient_message_initializer;
     MQTTClient_deliveryToken token;
  
     pubmsg.payload = msg;
-    pubmsg.payloadlen = (int)strlen(msg);
+    pubmsg.payloadlen = msgSize;
     pubmsg.qos = QOS;
     pubmsg.retained = 0;
-    if ((haConnect = MQTTClient_publishMessage(client, TOPIC, &pubmsg, &token)) != MQTTCLIENT_SUCCESS)
+
+    int rc;
+
+    if ((rc = MQTTClient_publishMessage(*haClient, TOPIC, &pubmsg, &token)) != MQTTCLIENT_SUCCESS)
     {
          printf("Failed to publish message, return code %d\n", rc);
          exit(EXIT_FAILURE);
     }
- 
+
     printf("Waiting for up to %d seconds for publication of %s\n"
             "on topic %s for client with ClientID: %s\n",
             (int)(TIMEOUT/1000), pubmsg.payload, TOPIC, CLIENTID);
-    haConnect = MQTTClient_waitForCompletion(client, token, TIMEOUT);
+    rc = MQTTClient_waitForCompletion(*haClient, token, TIMEOUT);
+
     printf("Message with delivery token %d delivered\n", token);
- 
-    if ((haConnect = MQTTClient_disconnect(client, 10000)) != MQTTCLIENT_SUCCESS)
-        printf("Failed to disconnect, return code %d\n", haConnect);
-    MQTTClient_destroy(&client);
-    return haConnect;
+    
+    // if ((rc = MQTTClient_disconnect(haClient, 10000)) != MQTTCLIENT_SUCCESS)
+    //     printf("Failed to disconnect, return code %d\n", rc);
+    //MQTTClient_destroy(&haClient);
+    return rc;
 }
