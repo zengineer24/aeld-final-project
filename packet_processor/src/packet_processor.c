@@ -28,7 +28,6 @@
 #define ADDRESS     "tcp://192.168.1.153:1883"
 #define CLIENTID    "HAClient"
 #define TOPIC       "RoomOccupied"
-//#define PAYLOAD     "Hello World!"
 #define QOS         1
 #define TIMEOUT     10000L
 
@@ -216,7 +215,6 @@ int main(int argc, char const *argv[])
 
 void* packetReceiverThread(void* arg)
 {
-    //printf("Starting receiver thread\n");
     //Initial setup only needs to be done once
     //Setup socket
     struct nl_sock* packetSock = nl_socket_alloc();
@@ -254,7 +252,6 @@ void* packetReceiverThread(void* arg)
         return NULL;
     }
 
-    //printf("Made it to loop\n");
     struct nl_msg* msg;
 
     while(keepRunning)
@@ -319,30 +316,12 @@ void* packetReceiverThread(void* arg)
 
 void* packetProcessorThread(void* arg)
 {
-    //printf("Starting processor thread\n");
     threadParams* params = ((threadParams*)arg);
     double rollingMean = 0;
     uint64_t totalOperations = 0;
 
-    // //Setup buffer, since this should be shared among threads
-    // struct aesd_circular_buffer* dataBuffer = malloc(sizeof(struct aesd_circular_buffer));
-    // if(dataBuffer == NULL)
-    // {
-    //     syslog(LOG_ERR, "Data buffer is NULL");
-    // }
-
-    // struct aesd_buffer_entry* addData = malloc(sizeof(struct aesd_buffer_entry));
-    // if(addData == NULL)
-    // {
-    //     syslog(LOG_ERR, "Entry is null");
-    // }
-    // memset(addData, 0, sizeof(struct aesd_buffer_entry));
-
-    // aesd_circular_buffer_init(dataBuffer);
-
     while(keepRunning)
     {
-        //syslog(LOG_DEBUG, "Full: %d, New Data: %d\n", params->dataBufPtr->full, params->dataBufPtr->newData);
         //Wait for full buffer so sample size is sufficient
         if(params->dataBufPtr->full && params->dataBufPtr->newData)
         {
@@ -350,11 +329,6 @@ void* packetProcessorThread(void* arg)
             uint8_t index;
             int8_t localBuffer[AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED];
             AESD_CIRCULAR_BUFFER_FOREACH(params->dataBufPtr->out_offs, params->dataBufPtr, index, &localBuffer);
-
-            // for(int i = 0; i < AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED; i++)
-            // {
-            //     syslog(LOG_DEBUG, "%d\n", localBuffer[i]);
-            // }
         
             //Calculate variance between signal strengths
             double mean = 0;
@@ -364,8 +338,7 @@ void* packetProcessorThread(void* arg)
                 mean += localBuffer[i];
             }
             mean = mean / AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
-            // totalOperations += AES
-            // rollingMean = rollingMean + (mean - rollingMean) * AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED / totalOperations;
+        
             //sum of squares
             for(int j = 0; j < AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED; j++)
             {
@@ -374,7 +347,6 @@ void* packetProcessorThread(void* arg)
             variance = variance / (AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED - 1);
             variance = sqrt(variance);
             variance = exp(variance);
-            //printf("Variance: %f\n", variance);
 
             char payload[20];
             //Send to HA via MQTT
@@ -398,7 +370,7 @@ void* packetProcessorThread(void* arg)
 
 static int packetCallback(struct nl_msg *msg, void *arg)
 {
-    //printf("Entering callback function\n");
+
     threadParams* params = ((threadParams*)arg);
     
     struct nlmsghdr* msgHdr = nlmsg_hdr(msg);
@@ -418,15 +390,12 @@ static int packetCallback(struct nl_msg *msg, void *arg)
     }
     else
     {
-        //Add data to buffer entry nad add to buffer
+        //Add data to buffer entry and add to buffer
         int dataVal = nla_get_s8(dataAttr);
         int8_t* dataValPtr = malloc(sizeof(int8_t));
         *dataValPtr = dataVal;
-        //printf("Data value: %d\n", dataVal);
         params->newEntry->dBmValPtr = dataValPtr;
-        //printf("Value: %d\nAdding entry.\n", *params->newEntry->dBmValPtr);
         add_entry(params->dataBufPtr, params->newEntry);
-        //syslog(LOG_DEBUG, "Added entry at in offset: %d successfully", (params->dataBufPtr->in_offs));
         params->newEntry->dBmValPtr = NULL;
     }
     return NL_OK;
@@ -449,13 +418,7 @@ int publishMQTT(MQTTClient* haClient, char* msg, int msgSize)
          syslog(LOG_ERR, "Failed to publish message, return code %d\n", rc);
     }
 
-    // printf("Waiting for up to %d seconds for publication of %s\n"
-    //         "on topic %s for client with ClientID: %s\n",
-    //         (int)(TIMEOUT/1000), pubmsg.payload, TOPIC, CLIENTID);
     rc = MQTTClient_waitForCompletion(*haClient, token, TIMEOUT);
-
-    //printf("Message with delivery token %d delivered\n", token);
     
-
     return rc;
 }
