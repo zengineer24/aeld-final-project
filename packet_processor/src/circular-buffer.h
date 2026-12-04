@@ -17,7 +17,7 @@
 #include <stdlib.h>
 #endif
 
-#define AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED 30
+#define AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED 180
 
 struct aesd_buffer_entry
 {

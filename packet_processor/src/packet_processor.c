@@ -1,4 +1,3 @@
-//#include <pcap/pcap.h>
 #include <stdint.h>
 #include <pthread.h>
 #include <syslog.h>
@@ -26,7 +25,7 @@
 #define MAC_STRING_LENGTH_BYTES 18
 
 //Define MQTT params
-#define ADDRESS     "tcp://192.168.1.212:1883"
+#define ADDRESS     "tcp://192.168.1.153:1883"
 #define CLIENTID    "HAClient"
 #define TOPIC       "RoomOccupied"
 //#define PAYLOAD     "Hello World!"
@@ -34,15 +33,14 @@
 #define TIMEOUT     10000L
 
 #define MQTTPARAMS  "/etc/mqtt.conf"
+#define IFNAME      "wlan0"
 int keepRunning = 1;
 
 typedef struct params
 {
-    //const char* source;
     struct aesd_circular_buffer* dataBufPtr;
     struct aesd_buffer_entry* newEntry;
     MQTTClient* haMQTT;
-
 }threadParams;
 
 //forward declaration of threads for use in main
@@ -68,7 +66,13 @@ int main(int argc, char const *argv[])
     struct sigevent sev;
     bool success = false;
     threadParams* td = malloc(sizeof(threadParams));
-    
+    pthread_t receiver, processor;
+    MQTTClient client;
+    char line[50];
+    char user[50];
+    char pass[50];
+    int rc;
+
     //setup signals and make sure register is successful
     memset(&terminateAction, 0, sizeof(terminateAction));
     terminateAction.sa_handler = terminateHandler;
@@ -112,6 +116,7 @@ int main(int argc, char const *argv[])
     //open user log to use with syslog for error reporting
     openlog(NULL, 0, LOG_USER);
 
+    //Open file and read in MQTT params
     FILE* file = fopen(MQTTPARAMS, "r");
     if(file == NULL)
     {
@@ -120,18 +125,6 @@ int main(int argc, char const *argv[])
     }
 
     //Read MQTT config data
-    char line[50];
-    char user[50];
-    char pass[50];
-
-    fgets(line, sizeof(line), file);
-    for(int i = 0; i < sizeof(line); i++)
-    {
-        if(line[i] == '\n'){
-            line[i] = '\0';
-        }
-    }
-    memcpy(user, line, sizeof(user));
     fgets(line, sizeof(line), file);
     for(int i = 0; i < sizeof(line); i++)
     {
@@ -144,21 +137,30 @@ int main(int argc, char const *argv[])
             break;
         }
     }
+    memcpy(user, line, sizeof(user));
+    fgets(line, sizeof(line), file);
+    //Format for use with mqtt lib
+    for(int i = 0; i < sizeof(line); i++)
+    {
+        if((line[i] == '\n') || (line[i] == '\r')){
+            line[i] = '\0';
+            break;
+        }
+        if(line[i] == '\0')
+        {
+            break;
+        }
+    }
     memcpy(pass, line, sizeof(pass));
-
     fclose(file);
 
-    printf("%s\n", user);
-    printf("%s\n", pass);
     //Setup MQTT publisher
-    MQTTClient client;
     MQTTClient_connectOptions conn_opts = MQTTClient_connectOptions_initializer;
-    int rc;
  
     if ((rc = MQTTClient_create(&client, ADDRESS, CLIENTID,
         MQTTCLIENT_PERSISTENCE_NONE, NULL)) != MQTTCLIENT_SUCCESS)
     {
-         printf("Failed to create client, return code %d\n", rc);
+         syslog(LOG_ERR, "Failed to create client, return code %d\n", rc);
          exit(EXIT_FAILURE);
     }
  
@@ -168,21 +170,20 @@ int main(int argc, char const *argv[])
     conn_opts.password = (const char*)&pass;
     if ((rc = MQTTClient_connect(client, &conn_opts)) != MQTTCLIENT_SUCCESS)
     {
-        printf("Failed to connect, return code %d\n", rc);
-        exit(EXIT_FAILURE);
+        syslog(LOG_ERR, "Failed to connect, return code %d\n", rc);
     }
 
     //Setup buffer, since this should be shared among threads
     struct aesd_circular_buffer* packetBuffer = malloc(sizeof(struct aesd_circular_buffer));
     if(packetBuffer == NULL)
     {
-
+        syslog(LOG_ERR, "Packet buffer is NULL");
     }
 
     struct aesd_buffer_entry* newEntry = malloc(sizeof(struct aesd_buffer_entry));
     if(newEntry == NULL)
     {
-
+        syslog(LOG_ERR, "Entry is null");
     }
     memset(newEntry, 0, sizeof(struct aesd_buffer_entry));
 
@@ -192,10 +193,8 @@ int main(int argc, char const *argv[])
     td->dataBufPtr = packetBuffer;
     td->newEntry = newEntry;
     td->haMQTT = &client;
-    //td->source = NULL;
 
     //Setup threads
-    pthread_t receiver, processor;
     pthread_create(&receiver, NULL, packetReceiverThread, td);
     pthread_create(&processor, NULL, packetProcessorThread, td);
 
@@ -204,6 +203,7 @@ int main(int argc, char const *argv[])
     pthread_join(receiver, NULL);
     pthread_join(processor, NULL);
 
+    //Cleanup
     syslog(LOG_DEBUG, "Caught signal, exiting");
 
     closelog();
@@ -216,8 +216,9 @@ int main(int argc, char const *argv[])
 
 void* packetReceiverThread(void* arg)
 {
-    printf("Starting receiver thread\n");
+    //printf("Starting receiver thread\n");
     //Initial setup only needs to be done once
+    //Setup socket
     struct nl_sock* packetSock = nl_socket_alloc();
     if(packetSock == NULL)
     {
@@ -253,17 +254,20 @@ void* packetReceiverThread(void* arg)
         return NULL;
     }
 
-    printf("Made it to loop\n");
+    //printf("Made it to loop\n");
+    struct nl_msg* msg;
+
     while(keepRunning)
     {
-        struct nl_msg* msg = nlmsg_alloc();
+        //Generate and send request message
+        msg = nlmsg_alloc();
         if(msg == NULL)
         {
             syslog(LOG_ERR, "Failed to allocate msg");
             nl_socket_free(packetSock);
             return NULL;
         }
-        //Keep creating new messages (in same alloc'd message) and send; wait for response
+
         void* usrHdr = genlmsg_put(msg, NL_AUTO_PORT, NL_AUTO_SEQ, sockId, 0, NLM_F_DUMP, NL80211_CMD_GET_STATION, 0);
         if(usrHdr == NULL)
         {
@@ -273,8 +277,7 @@ void* packetReceiverThread(void* arg)
             return NULL;
         }
 
-        //NLA_PUT(msg, NL80211_ATTR_MAC, 6, nl_addr_get_binary_addr(macAddr));
-        int index = if_nametoindex("wlan0");
+        int index = if_nametoindex(IFNAME);
         NLA_PUT_U32(msg, NL80211_ATTR_IFINDEX, index);
 
         if(nl_send_auto(packetSock, msg) < 0)
@@ -285,6 +288,7 @@ void* packetReceiverThread(void* arg)
             return NULL;
         }
 
+        //Receive response which triggers call-back function
         if(nl_recvmsgs(packetSock, cb) != 0)
         {
             syslog(LOG_ERR, "Message receive failed");
@@ -299,6 +303,10 @@ void* packetReceiverThread(void* arg)
     }
 
     //If we get terminate signal and exit loop
+    if(msg != NULL)
+    {
+        nlmsg_free(msg);
+    }
     nl_socket_free(packetSock);
     //Good return
     return NULL;
@@ -311,23 +319,44 @@ void* packetReceiverThread(void* arg)
 
 void* packetProcessorThread(void* arg)
 {
-    printf("Starting processor thread\n");
+    //printf("Starting processor thread\n");
     threadParams* params = ((threadParams*)arg);
+    double rollingMean = 0;
+    uint64_t totalOperations = 0;
+
+    // //Setup buffer, since this should be shared among threads
+    // struct aesd_circular_buffer* dataBuffer = malloc(sizeof(struct aesd_circular_buffer));
+    // if(dataBuffer == NULL)
+    // {
+    //     syslog(LOG_ERR, "Data buffer is NULL");
+    // }
+
+    // struct aesd_buffer_entry* addData = malloc(sizeof(struct aesd_buffer_entry));
+    // if(addData == NULL)
+    // {
+    //     syslog(LOG_ERR, "Entry is null");
+    // }
+    // memset(addData, 0, sizeof(struct aesd_buffer_entry));
+
+    // aesd_circular_buffer_init(dataBuffer);
 
     while(keepRunning)
     {
-        syslog(LOG_DEBUG, "Full: %d, New Data: %d\n", params->dataBufPtr->full, params->dataBufPtr->newData);
+        //syslog(LOG_DEBUG, "Full: %d, New Data: %d\n", params->dataBufPtr->full, params->dataBufPtr->newData);
         //Wait for full buffer so sample size is sufficient
         if(params->dataBufPtr->full && params->dataBufPtr->newData)
         {
+            //Copy to local buffer for processing so data isn't be overwritten at same time
             uint8_t index;
             int8_t localBuffer[AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED];
             AESD_CIRCULAR_BUFFER_FOREACH(params->dataBufPtr->out_offs, params->dataBufPtr, index, &localBuffer);
 
-            for(int i = 0; i < AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED; i++)
-            {
-                syslog(LOG_DEBUG, "%d\n", localBuffer[i]);
-            }
+            // for(int i = 0; i < AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED; i++)
+            // {
+            //     syslog(LOG_DEBUG, "%d\n", localBuffer[i]);
+            // }
+        
+            //Calculate variance between signal strengths
             double mean = 0;
             double variance = 0;
             for(int i = 0; i < AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED; i++)
@@ -335,7 +364,8 @@ void* packetProcessorThread(void* arg)
                 mean += localBuffer[i];
             }
             mean = mean / AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
-
+            // totalOperations += AES
+            // rollingMean = rollingMean + (mean - rollingMean) * AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED / totalOperations;
             //sum of squares
             for(int j = 0; j < AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED; j++)
             {
@@ -343,23 +373,32 @@ void* packetProcessorThread(void* arg)
             }
             variance = variance / (AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED - 1);
             variance = sqrt(variance);
-            printf("Variance: %f\n", variance);
+            variance = exp(variance);
+            //printf("Variance: %f\n", variance);
 
             char payload[20];
+            //Send to HA via MQTT
             int len = sprintf(payload, "%.3f", variance);
             publishMQTT(params->haMQTT, payload, (len + 1));
         }
+        //Reset so we can trigger again
         if(params->dataBufPtr->newData)
         {
             params->dataBufPtr->newData = false;
         }
-        usleep(50000);
+        //sleep for a little until new data has been received
+        usleep(150000);
     }
+    //Disconnect and destroy on exit.
+    if (MQTTClient_disconnect(*params->haMQTT, 10000) != MQTTCLIENT_SUCCESS)
+        syslog(LOG_ERR, "Failed to disconnect\n");
+    MQTTClient_destroy(*params->haMQTT);
+
 }
 
 static int packetCallback(struct nl_msg *msg, void *arg)
 {
-    printf("Entering callback function\n");
+    //printf("Entering callback function\n");
     threadParams* params = ((threadParams*)arg);
     
     struct nlmsghdr* msgHdr = nlmsg_hdr(msg);
@@ -379,14 +418,15 @@ static int packetCallback(struct nl_msg *msg, void *arg)
     }
     else
     {
+        //Add data to buffer entry nad add to buffer
         int dataVal = nla_get_s8(dataAttr);
         int8_t* dataValPtr = malloc(sizeof(int8_t));
         *dataValPtr = dataVal;
-        printf("Data value: %d\n", dataVal);
+        //printf("Data value: %d\n", dataVal);
         params->newEntry->dBmValPtr = dataValPtr;
-        printf("Value: %d\nAdding entry.\n", *params->newEntry->dBmValPtr);
+        //printf("Value: %d\nAdding entry.\n", *params->newEntry->dBmValPtr);
         add_entry(params->dataBufPtr, params->newEntry);
-        syslog(LOG_DEBUG, "Added entry at in offset: %d successfully", (params->dataBufPtr->in_offs));
+        //syslog(LOG_DEBUG, "Added entry at in offset: %d successfully", (params->dataBufPtr->in_offs));
         params->newEntry->dBmValPtr = NULL;
     }
     return NL_OK;
@@ -406,19 +446,16 @@ int publishMQTT(MQTTClient* haClient, char* msg, int msgSize)
 
     if ((rc = MQTTClient_publishMessage(*haClient, TOPIC, &pubmsg, &token)) != MQTTCLIENT_SUCCESS)
     {
-         printf("Failed to publish message, return code %d\n", rc);
-         exit(EXIT_FAILURE);
+         syslog(LOG_ERR, "Failed to publish message, return code %d\n", rc);
     }
 
-    printf("Waiting for up to %d seconds for publication of %s\n"
-            "on topic %s for client with ClientID: %s\n",
-            (int)(TIMEOUT/1000), pubmsg.payload, TOPIC, CLIENTID);
+    // printf("Waiting for up to %d seconds for publication of %s\n"
+    //         "on topic %s for client with ClientID: %s\n",
+    //         (int)(TIMEOUT/1000), pubmsg.payload, TOPIC, CLIENTID);
     rc = MQTTClient_waitForCompletion(*haClient, token, TIMEOUT);
 
-    printf("Message with delivery token %d delivered\n", token);
+    //printf("Message with delivery token %d delivered\n", token);
     
-    // if ((rc = MQTTClient_disconnect(haClient, 10000)) != MQTTCLIENT_SUCCESS)
-    //     printf("Failed to disconnect, return code %d\n", rc);
-    //MQTTClient_destroy(&haClient);
+
     return rc;
 }
