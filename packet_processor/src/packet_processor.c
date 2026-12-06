@@ -345,13 +345,23 @@ void* packetProcessorThread(void* arg)
                 variance += ( (localBuffer[j] - mean) * (localBuffer[j] - mean) );
             }
             variance = variance / (AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED - 1);
-            variance = sqrt(variance);
+            variance = variance * variance;
             variance = exp(variance);
 
             char payload[20];
+            int occupied = 0;
+            if(variance < 1.1) 
+            {
+               occupied = 0;
+            }
+            else if(variance >= 1.1)
+            {
+                occupied = 1;
+            }
+            //printf("%.3f\n", variance);
             //Send to HA via MQTT
-            int len = sprintf(payload, "%.3f", variance);
-            publishMQTT(params->haMQTT, payload, (len + 1));
+            int len = sprintf(payload, "%d", occupied);
+            publishMQTT(params->haMQTT, payload, (len));
         }
         //Reset so we can trigger again
         if(params->dataBufPtr->newData)
@@ -419,6 +429,6 @@ int publishMQTT(MQTTClient* haClient, char* msg, int msgSize)
     }
 
     rc = MQTTClient_waitForCompletion(*haClient, token, TIMEOUT);
-    
+
     return rc;
 }
