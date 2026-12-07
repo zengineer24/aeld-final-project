@@ -202,11 +202,23 @@ int main(int argc, char const *argv[])
     pthread_join(receiver, NULL);
     pthread_join(processor, NULL);
 
+    for(int i = 0; i < AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED; i++)
+    {
+        if(packetBuffer->entry[i].dBmValPtr != NULL)
+        {
+            free(packetBuffer->entry[i].dBmValPtr);
+        }
+    }
+    if(td->newEntry->dBmValPtr != NULL)
+    {
+        free(td->newEntry->dBmValPtr);
+    }
+
     //Cleanup
     syslog(LOG_DEBUG, "Caught signal, exiting");
 
     closelog();
-
+    
     free(packetBuffer);
     free(td);
     return 0;
